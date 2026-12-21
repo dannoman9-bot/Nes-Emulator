@@ -1,0 +1,27 @@
+[gd_scene format=3 uid="uid://coor7esiy03cx"]
+
+[ext_resource type="Script" uid="uid://chi6negfajr20" path="res://emulator.gd" id="1_2au82"]
+[ext_resource type="Script" uid="uid://b0fbbt42sy6mg" path="res://CPU.gd" id="1_myinc"]
+[ext_resource type="Script" uid="uid://buxm2f5ngwftd" path="res://PPU.gd" id="2_njov2"]
+[ext_resource type="Script" uid="uid://cb4q8pdoii6nh" path="res://nes_renderer.gd" id="4_8tn2x"]
+
+[node name="Emulator" type="Control" unique_id=1369530453]
+layout_mode = 3
+anchors_preset = 0
+offset_right = 40.0
+offset_bottom = 40.0
+script = ExtResource("1_2au82")
+
+[node name="CPU" type="Node2D" parent="." unique_id=1482949717]
+script = ExtResource("1_myinc")
+
+[node name="PPU" type="Node2D" parent="CPU" unique_id=1701454560]
+script = ExtResource("2_njov2")
+
+[node name="TextureRect" type="TextureRect" parent="." unique_id=1249256764]
+layout_mode = 0
+offset_left = 320.0
+offset_top = 84.0
+offset_right = 832.0
+offset_bottom = 564.0
+script = ExtResource("4_8tn2x")

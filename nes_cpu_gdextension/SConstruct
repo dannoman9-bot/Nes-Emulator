@@ -1,0 +1,13 @@
+#!/usr/bin/env python
+import os
+
+env = SConscript("godot-cpp/SConstruct")
+env.Append(CPPPATH=["src/"])
+sources = Glob("src/*.cpp")
+
+lib_filename = "libnescpu{}{}".format(env["suffix"], env.subst("$SHLIBSUFFIX"))
+library = env.SharedLibrary(
+    os.path.join("bin", lib_filename),
+    source=sources,
+)
+Default(library)
