@@ -1,7 +1,7 @@
 [gd_scene format=4 uid="uid://bxxf1fq4ecddy"]
 
 [ext_resource type="Script" uid="uid://chi6negfajr20" path="res://emulator.gd" id="1_jenmp"]
-[ext_resource type="Script" uid="uid://brq76ob6vhh7v" path="res://contols_menu.gd" id="2_brgil"]
+[ext_resource type="Script" uid="uid://brq76ob6vhh7v" path="res://controls_menu.gd" id="2_brgil"]
 
 [sub_resource type="Image" id="Image_tshk8"]
 data = {
