@@ -1,8 +1,26 @@
 #include "nes_ppu.h"
 
+#include "mapper.h" // Add at top of nes_ppu.cpp
+
 #include <godot_cpp/core/class_db.hpp>
 
 using namespace godot;
+
+void NESPPU::set_mapper(Mapper *new_mapper) {
+    mapper = new_mapper;
+}
+
+int NESPPU::get_pattern_byte(int address) const {
+    address &= 0x1FFF;
+    uint8_t mapped = 0;
+    if (mapper != nullptr && mapper->ppu_read(address, mapped)) {
+        return mapped;
+    }
+    return address < pattern_ram.size() ? static_cast<int>(pattern_ram[address]) : 0;
+}
+
+
+
 
 void NESPPU::_bind_methods() {
     ClassDB::bind_method(D_METHOD("clock", "ppu_cycles"), &NESPPU::clock);
@@ -104,8 +122,12 @@ void NESPPU::set_mirroring(int value) {
 }
 
 int NESPPU::get_mirroring() const {
+    if (mapper != nullptr && mapper->get_mirroring() >= 0) {
+        return mapper->get_mirroring();
+    }
     return mirroring;
 }
+
 
 void NESPPU::set_four_screen(bool value) {
     four_screen = value;
@@ -147,6 +169,44 @@ void NESPPU::clock(int ppu_cycles) {
 
     for (int i = 0; i < ppu_cycles; ++i) {
         ++dot;
+
+        bool rendering_enabled = (mask & 0x18) != 0;
+
+        // 1. At dot 256 of visible scanlines (0..239), step Y down by 1 pixel in vram_address
+        if (rendering_enabled && scanline >= 0 && scanline < 240 && dot == 256) {
+            if ((vram_address & 0x7000) != 0x7000) {
+                vram_address += 0x1000;
+            } else {
+                vram_address &= ~0x7000;
+                int coarse_y = (vram_address & 0x03E0) >> 5;
+                if (coarse_y == 29) {
+                    coarse_y = 0;
+                    vram_address ^= 0x0800;
+                } else if (coarse_y == 31) {
+                    coarse_y = 0;
+                } else {
+                    coarse_y += 1;
+                }
+                vram_address = (vram_address & ~0x03E0) | (coarse_y << 5);
+            }
+        }
+
+        // 2. At dot 257 of visible & pre-render scanlines, copy horizontal bits from t to v
+        if (rendering_enabled && (scanline < 240 || scanline == PRE_RENDER_SCANLINE) && dot == 257) {
+            vram_address = (vram_address & ~0x041F) | (temporary_address & 0x041F);
+        }
+        
+        if (rendering_enabled && scanline >= 0 && scanline < 240 && dot == 260) {
+            if (mapper != nullptr) {
+                mapper->scanline_tick();
+            }
+        }
+
+
+        // 3. During pre-render scanline dots 280..304, copy vertical bits from t to v
+        if (rendering_enabled && scanline == PRE_RENDER_SCANLINE && dot >= 280 && dot <= 304) {
+            vram_address = (vram_address & ~0x7BE0) | (temporary_address & 0x7BE0);
+        }
 
         if (scanline == VBLANK_SCANLINE && dot == 1) {
             status |= 0x80;
@@ -272,40 +332,49 @@ void NESPPU::cpu_write_register(int register_address, int value) {
 int NESPPU::ppu_read(int address) const {
     address &= 0x3FFF;
 
+    // 1. Pattern Tables ($0000-$1FFF): Let MMC1 select the 4KB/8KB CHR bank or CHR RAM
     if (address < 0x2000) {
+        uint8_t mapped = 0;
+        if (mapper != nullptr && mapper->ppu_read(address, mapped)) {
+            return mapped;
+        }
         return address < pattern_ram.size()
             ? static_cast<int>(pattern_ram[address])
             : 0;
     }
 
+    // 2. Nametables ($2000-$3EFF): Use MMC1's active mirroring mode
     if (address < 0x3F00) {
         address = (address - 0x2000) & 0x0FFF;
 
         int table = address / 0x400;
         int offset = address & 0x3FF;
+        int active_mirroring = get_mirroring();
         int physical_table;
-          
+
         if (four_screen) {
             physical_table = table;
-        } else if (mirroring == 0) {
-            physical_table = table / 2;
+        } else if (active_mirroring == 0) {
+            physical_table = table / 2; // Horizontal
+        } else if (active_mirroring == 1) {
+            physical_table = table % 2; // Vertical
+        } else if (active_mirroring == 2) {
+            physical_table = 0;         // Single-screen lower ($2000)
         } else {
-            physical_table = table % 2;
+            physical_table = 1;         // Single-screen upper ($2400)
         }
-         
-       int physical = physical_table * 0x400 + offset;  
 
+        int physical = physical_table * 0x400 + offset;
         return physical < nametable_ram.size()
             ? static_cast<int>(nametable_ram[physical])
             : 0;
     }
 
-    int palette_index = (address - 0x3F00) % 0x20;
-
-    if (palette_index == 0x10) palette_index = 0;
-    else if (palette_index == 0x14) palette_index = 4;
-    else if (palette_index == 0x18) palette_index = 8;
-    else if (palette_index == 0x1C) palette_index = 12;
+    // 3. Palette RAM ($3F00-$3FFF)
+    int palette_index = address & 0x1F;
+    if ((palette_index & 0x13) == 0x10) {
+        palette_index &= ~0x10;
+    }
 
     return palette_index < palette_ram.size()
         ? static_cast<int>(palette_ram[palette_index])
@@ -316,42 +385,50 @@ void NESPPU::ppu_write(int address, int value) {
     address &= 0x3FFF;
     value &= 0xFF;
 
+    // 1. Pattern Tables ($0000-$1FFF): Essential for Zelda & Metroid (they use CHR RAM!)
     if (address < 0x2000) {
+        if (mapper != nullptr && mapper->ppu_write(address, static_cast<uint8_t>(value))) {
+            return;
+        }
         if (address < pattern_ram.size()) {
             pattern_ram.set(address, value);
         }
         return;
     }
 
+    // 2. Nametables ($2000-$3EFF): Write using MMC1's active mirroring mode
     if (address < 0x3F00) {
         address = (address - 0x2000) & 0x0FFF;
 
         int table = address / 0x400;
         int offset = address & 0x3FF;
+        int active_mirroring = get_mirroring();
         int physical_table;
-         
+
         if (four_screen) {
             physical_table = table;
-        } else if (mirroring == 0) {
-            physical_table = table / 2;
+        } else if (active_mirroring == 0) {
+            physical_table = table / 2; // Horizontal
+        } else if (active_mirroring == 1) {
+            physical_table = table % 2; // Vertical
+        } else if (active_mirroring == 2) {
+            physical_table = 0;         // Single-screen lower ($2000)
         } else {
-            physical_table = table % 2;
+            physical_table = 1;         // Single-screen upper ($2400)
         }
-         
-        int physical = physical_table * 0x400 + offset;
 
+        int physical = physical_table * 0x400 + offset;
         if (physical < nametable_ram.size()) {
             nametable_ram.set(physical, value);
         }
         return;
     }
 
-    int palette_index = (address - 0x3F00) % 0x20;
-
-    if (palette_index == 0x10) palette_index = 0;
-    else if (palette_index == 0x14) palette_index = 4;
-    else if (palette_index == 0x18) palette_index = 8;
-    else if (palette_index == 0x1C) palette_index = 12;
+    // 3. Palette RAM ($3F00-$3FFF)
+    int palette_index = address & 0x1F;
+    if ((palette_index & 0x13) == 0x10) {
+        palette_index &= ~0x10;
+    }
 
     if (palette_index < palette_ram.size()) {
         palette_ram.set(palette_index, value);

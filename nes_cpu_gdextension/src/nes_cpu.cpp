@@ -1,4 +1,8 @@
 #include "nes_cpu.h"
+#include "nes_ppu.h"
+#include "nes_apu.h"
+
+
 
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/input.hpp>
@@ -18,6 +22,8 @@ NESCPU::NESCPU() {
 NESCPU::~NESCPU() {}
 
 void NESCPU::_bind_methods() {
+   ClassDB::bind_method(D_METHOD("save_battery_ram"), &NESCPU::save_battery_ram);
+
 	ClassDB::bind_method(D_METHOD("_on_ppu_nmi_requested"), &NESCPU::_on_ppu_nmi_requested);
 	ClassDB::bind_method(D_METHOD("read_byte", "address"), &NESCPU::read_byte);
 	ClassDB::bind_method(D_METHOD("write_byte", "address", "value"), &NESCPU::write_byte);
@@ -42,6 +48,15 @@ void NESCPU::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_rom_loaded"), &NESCPU::get_rom_loaded);
 	ClassDB::bind_method(D_METHOD("get_nmi_pending"), &NESCPU::get_nmi_pending);
    ClassDB::bind_method(D_METHOD("set_controller_buttons", "buttons"), &NESCPU::set_controller_buttons);
+	ClassDB::bind_method(D_METHOD("save_quick_state"), &NESCPU::save_quick_state);
+	ClassDB::bind_method(D_METHOD("load_quick_state"), &NESCPU::load_quick_state);
+
+
+
+   ClassDB::bind_method(D_METHOD("set_speed_scale", "value"), &NESCPU::set_speed_scale);
+   ClassDB::bind_method(D_METHOD("get_speed_scale"), &NESCPU::get_speed_scale);
+   ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "speed_scale"), "set_speed_scale", "get_speed_scale");
+
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "suppress_unknown_opcode_warnings"), "set_suppress_unknown_opcode_warnings", "get_suppress_unknown_opcode_warnings");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "A"), "set_a", "get_a");
@@ -60,35 +75,22 @@ void NESCPU::_ready() {
 		memory.fill(0);
 	}
 	ppu = Object::cast_to<Node>(get_node_or_null(NodePath("PPU")));
+	native_ppu = Object::cast_to<NESPPU>(ppu);
 	if (ppu != nullptr && ppu->has_signal("nmi_requested")) {
 		ppu->connect("nmi_requested", Callable(this, "_on_ppu_nmi_requested"));
 	}
-}
-
-
-void NESCPU::set_controller_buttons(int buttons) {
-    controller_buttons = buttons & 0xFF;
-}
-
-void NESCPU::_on_ppu_nmi_requested() {
-	nmi_pending = true;
+	apu = Object::cast_to<NESAPU>(get_node_or_null(NodePath("APU")));
 }
 
 void NESCPU::_process(double delta) {
-	if (!rom_loaded) {
-		return;
-	}
-   
-	cycle_accumulator += delta * CPU_FREQUENCY;
-	int instruction_count = 0;
-   if (cycle_accumulator > CPU_FREQUENCY * 0.1) {
-      UtilityFunctions::push_warning(vformat(
-         "CPU falling behind: cycle debt = %.0f",
-         cycle_accumulator
-      ));
+   if (!rom_loaded || speed_scale <= 0.0) {
+       return;
    }
+   cycle_accumulator += delta * CPU_FREQUENCY * speed_scale;
+   
+	int instruction_count = 0;
 	while (cycle_accumulator > 0.0) {
-		if (instruction_count >= MAX_INSTRUCTIONS_PER_FRAME) {
+		if (instruction_count >= MAX_INSTRUCTIONS_PER_FRAME * std::max(1.0, speed_scale)) {
 			break;
 		}
 		if (dma_stall_cycles > 0) {
@@ -102,8 +104,11 @@ void NESCPU::_process(double delta) {
 			}
 			dma_stall_cycles -= stall_cycles;
 			cycles += stall_cycles;
-			if (ppu != nullptr) {
-				ppu->call("clock", stall_cycles * 3);
+			if (native_ppu != nullptr) {
+				native_ppu->clock(stall_cycles * 3);
+			}
+			if (apu != nullptr) {
+				apu->clock(stall_cycles);
 			}
 			cycle_accumulator -= (double)stall_cycles;
 			continue;
@@ -116,16 +121,23 @@ void NESCPU::_process(double delta) {
 			rom_loaded = false;
 			return;
 		}
-		if (ppu != nullptr) {
-			ppu->call("clock", elapsed_cycles * 3);
+		if (native_ppu != nullptr) {
+			native_ppu->clock(elapsed_cycles * 3);
+		}
+		if (apu != nullptr) {
+			apu->clock(elapsed_cycles);
 		}
 		cycle_accumulator -= (double)elapsed_cycles;
 		instruction_count += 1;
 	}
 }
 
+
 int NESCPU::read_byte(int address) {
 	address &= 0xFFFF;
+	if (address == 0x4015) {
+		return apu != nullptr ? apu->cpu_read_status() : 0;
+	}
 	if (address == 0x4016) {
 		return read_controller();
 	}
@@ -135,6 +147,13 @@ int NESCPU::read_byte(int address) {
 			return 0;
 		}
 		return (int)ppu->call("cpu_read_register", register_address);
+	}
+	uint8_t mapped = 0;
+	if (mapper != nullptr && mapper->cpu_read(address, mapped)) {
+		return mapped;
+	}
+	if (address < 0x2000) {
+		return memory[address & 0x07FF];
 	}
 	return memory[address];
 }
@@ -150,6 +169,12 @@ void NESCPU::write_byte(int address, int value) {
 		perform_oam_dma(value);
 		return;
 	}
+	if ((address >= 0x4000 && address <= 0x4013) || address == 0x4015 || address == 0x4017) {
+		if (apu != nullptr) {
+			apu->cpu_write_register(address, value);
+		}
+		return;
+	}
 	if (address >= 0x2000 && address <= 0x3FFF) {
 		int register_address = 0x2000 + ((address - 0x2000) % 8);
 		if (ppu != nullptr) {
@@ -157,7 +182,22 @@ void NESCPU::write_byte(int address, int value) {
 		}
 		return;
 	}
+	if (mapper != nullptr && mapper->cpu_write(address, static_cast<uint8_t>(value))) {
+   	return;
+	}
+	if (address < 0x2000) {
+		memory.set(address & 0x07FF, value);
+		return;
+	}
 	memory.set(address, value);
+}
+
+void NESCPU::set_controller_buttons(int buttons) {
+    controller_buttons = buttons & 0xFF;
+}
+
+void NESCPU::_on_ppu_nmi_requested() {
+	nmi_pending = true;
 }
 
 int NESCPU::fetch_byte() {
@@ -412,13 +452,13 @@ void NESCPU::write_controller(int value) {
 }
 
 void NESCPU::perform_oam_dma(int page) {
-	if (ppu == nullptr) {
+	if (native_ppu == nullptr) {
 		dma_stall_cycles += 513 + (cycles & 1);
 		return;
 	}
 	int source_address = (page & 0xFF) << 8;
-	int destination = (int)ppu->get("oam_address");
-	PackedByteArray oam = ppu->get("oam");
+	int destination = (int)native_ppu->get("oam_address");
+	PackedByteArray oam = native_ppu->get("oam");
 	if (oam.size() < 256) {
 		oam.resize(256);
 	}
@@ -426,8 +466,8 @@ void NESCPU::perform_oam_dma(int page) {
 		int value = read_byte(source_address + i);
 		oam.set((destination + i) & 0xFF, value);
 	}
-	ppu->set("oam", oam);
-	ppu->set("oam_address", (destination + 256) & 0xFF);
+	native_ppu->set("oam", oam);
+	native_ppu->set("oam_address", (destination + 256) & 0xFF);
 	dma_stall_cycles += 513 + (cycles & 1);
 }
 
@@ -441,6 +481,16 @@ void NESCPU::cpu_step() {
 		cycles += 7;
 		return;
 	}
+   if (mapper != nullptr && mapper->irq_pending() && !i_flag) {
+      mapper->clear_irq();
+      push_word(pc);
+      push_byte(get_status() & 0xEF);
+      i_flag = true;
+      pc = read_byte(0xFFFE) | (read_byte(0xFFFF) << 8);
+      cycles += 7;
+      return;
+   }
+
 
 	int opcode = fetch_byte();
 	last_opcode_supported = true;
@@ -1142,6 +1192,7 @@ void NESCPU::cpu_step() {
 }
 
 bool NESCPU::load_ines_rom(const String &path) {
+   save_battery_ram();
 	Ref<FileAccess> file = FileAccess::open(path, FileAccess::READ);
 	if (file.is_null()) {
 		UtilityFunctions::push_error("Could not open ROM: " + path);
@@ -1160,6 +1211,9 @@ bool NESCPU::load_ines_rom(const String &path) {
 	int prg_banks = data[4];
 	int chr_banks = data[5];
 	int flags6 = data[6];
+   has_battery = (flags6 & 0x02) != 0;
+   current_rom_path = path;
+
    int mirroring = flags6 & 1;
    bool four_screen = (flags6 & 0x08) != 0;
    
@@ -1169,15 +1223,8 @@ bool NESCPU::load_ines_rom(const String &path) {
        ppu_node->call("set_four_screen", four_screen);
    }
 	int flags7 = data[7];
-	int mapper = (flags6 >> 4) | (flags7 & 0xF0);
-	if (mapper != 0) {
-		UtilityFunctions::push_error("Unsupported mapper: " + String::num_int64(mapper));
-		return false;
-	}
-	if (prg_banks != 1 && prg_banks != 2) {
-		UtilityFunctions::push_error("NROM requires 1 or 2 PRG banks.");
-		return false;
-	}
+	int mapper_id = (flags6 >> 4) | (flags7 & 0xF0);
+
 	int prg_size = prg_banks * 16384;
 	int chr_size = chr_banks * 8192;
 	int offset = 16;
@@ -1188,27 +1235,37 @@ bool NESCPU::load_ines_rom(const String &path) {
 		UtilityFunctions::push_error("ROM data is incomplete.");
 		return false;
 	}
-	memory.fill(0);
-	for (int i = 0; i < 32768; i++) {
-		memory.set(0x8000 + i, data[offset + (i % prg_size)]);
+
+	std::vector<uint8_t> prg_vec(prg_size);
+	for (int i = 0; i < prg_size; i++) {
+		prg_vec[i] = data[offset + i];
 	}
 	offset += prg_size;
-	if (has_node(NodePath("PPU"))) {
-		Node *ppu_node = get_node<Node>(NodePath("PPU"));
-		PackedByteArray pattern_ram = ppu_node->get("pattern_ram");
-		pattern_ram.resize(8192);
-		pattern_ram.fill(0);
-		if (chr_size > 0) {
-			for (int i = 0; i < chr_size; i++) {
-				pattern_ram.set(i, data[offset + i]);
-			}
-		}
-		ppu_node->set("pattern_ram", pattern_ram);
+
+	std::vector<uint8_t> chr_vec(chr_size);
+	for (int i = 0; i < chr_size; i++) {
+		chr_vec[i] = data[offset + i];
 	}
+
+	mapper = create_mapper(mapper_id, std::move(prg_vec), std::move(chr_vec), prg_banks, chr_banks);
+	if (mapper == nullptr) {
+		UtilityFunctions::push_error("Unsupported mapper: " + String::num_int64(mapper_id));
+		return false;
+	}
+   load_battery_ram();
+
+	memory.fill(0);
+
+	NESPPU *native_ppu = Object::cast_to<NESPPU>(get_node_or_null(NodePath("PPU")));
+	if (native_ppu != nullptr) {
+		native_ppu->set_mirroring(mirroring);
+		native_ppu->set_four_screen(four_screen);
+		native_ppu->set_mapper(mapper.get());
+	}
+
 	reset();
-   Node *ppu_node = get_node<Node>(NodePath("PPU"));
 	UtilityFunctions::print("Loaded ROM: ", path.get_file());
-	UtilityFunctions::print("Mapper: ", mapper);
+	UtilityFunctions::print("Mapper: ", mapper_id);
 	UtilityFunctions::print("PRG size: ", prg_size, " bytes");
 	UtilityFunctions::print("CHR size: ", chr_size, " bytes");
 	UtilityFunctions::print(vformat("Reset address: $%04X", pc));
@@ -1216,6 +1273,7 @@ bool NESCPU::load_ines_rom(const String &path) {
 	cycle_accumulator = 0.0;
 	rom_loaded = true;
 	return true;
+
 }
 
 void NESCPU::set_suppress_unknown_opcode_warnings(bool value) { suppress_unknown_opcode_warnings = value; }
@@ -1233,3 +1291,169 @@ void NESCPU::set_sp(int value) { sp = value & 0xFF; }
 int NESCPU::get_cycles() const { return cycles; }
 bool NESCPU::get_rom_loaded() const { return rom_loaded; }
 bool NESCPU::get_nmi_pending() const { return nmi_pending; }
+void NESCPU::set_speed_scale(double value) {
+    speed_scale = std::max(0.0, value);
+    if (apu != nullptr) {
+        apu->set_speed_scale(speed_scale);
+    }
+}
+
+double NESCPU::get_speed_scale() const { return speed_scale; }
+
+
+
+void NESCPU::save_battery_ram() {
+	if (!has_battery || mapper == nullptr || current_rom_path.is_empty()) {
+		return;
+	}
+	const std::vector<uint8_t> *ram = mapper->get_prg_ram();
+	if (ram == nullptr || ram->empty()) {
+		return;
+	}
+
+	String sav_path = current_rom_path.get_basename() + ".sav";
+	Ref<FileAccess> file = FileAccess::open(sav_path, FileAccess::WRITE);
+	if (file.is_null()) {
+		UtilityFunctions::push_error("Failed to write save file: " + sav_path);
+		return;
+	}
+
+	PackedByteArray buf;
+	buf.resize(ram->size());
+	for (size_t i = 0; i < ram->size(); ++i) {
+		buf.set(i, (*ram)[i]);
+	}
+	file->store_buffer(buf);
+	file->close();
+	UtilityFunctions::print("Saved battery RAM to: ", sav_path.get_file());
+}
+
+void NESCPU::load_battery_ram() {
+	if (!has_battery || mapper == nullptr || current_rom_path.is_empty()) {
+		return;
+	}
+	String sav_path = current_rom_path.get_basename() + ".sav";
+	if (!FileAccess::file_exists(sav_path)) {
+		return;
+	}
+
+	Ref<FileAccess> file = FileAccess::open(sav_path, FileAccess::READ);
+	if (file.is_null()) {
+		return;
+	}
+
+	PackedByteArray buf = file->get_buffer(file->get_length());
+	file->close();
+
+	std::vector<uint8_t> ram(buf.size());
+	for (int i = 0; i < buf.size(); ++i) {
+		ram[i] = buf[i];
+	}
+	mapper->load_prg_ram(ram);
+	UtilityFunctions::print("Loaded battery RAM from: ", sav_path.get_file());
+}
+
+void NESCPU::_exit_tree() {
+	save_battery_ram();
+}
+
+
+NESCPU::SaveState NESCPU::capture_state() const {
+	SaveState s;
+	s.valid = true;
+
+	// CPU
+	s.a = a; s.x = x; s.y = y; s.pc = pc; s.sp = sp;
+	s.nmi_pending = nmi_pending;
+	s.c_flag = c_flag; s.z_flag = z_flag; s.i_flag = i_flag;
+	s.d_flag = d_flag; s.v_flag = v_flag; s.n_flag = n_flag;
+	s.cycles = cycles;
+	s.dma_stall_cycles = dma_stall_cycles;
+	s.memory = memory;
+
+	// PPU
+	if (native_ppu != nullptr) {
+		s.ppu_control = native_ppu->get_control();
+		s.ppu_mask = native_ppu->get_mask();
+		s.ppu_status = native_ppu->get_status();
+		s.ppu_oam_address = native_ppu->get_oam_address();
+		s.ppu_vram_address = native_ppu->get_vram_address();
+		s.ppu_temporary_address = native_ppu->get_temporary_address();
+		s.ppu_fine_x = native_ppu->get_fine_x();
+		s.ppu_scroll_x = native_ppu->get_scroll_x();
+		s.ppu_scroll_y = native_ppu->get_scroll_y();
+		s.ppu_read_buffer = native_ppu->get_read_buffer();
+		s.ppu_open_bus = native_ppu->get_open_bus();
+		s.ppu_dot = native_ppu->get_dot();
+		s.ppu_scanline = native_ppu->get_scanline();
+		s.ppu_frame = native_ppu->get_frame();
+		s.ppu_write_toggle = native_ppu->get_write_toggle();
+		s.ppu_nametable_ram = native_ppu->get_nametable_ram();
+		s.ppu_palette_ram = native_ppu->get_palette_ram();
+		s.ppu_oam = native_ppu->get_oam();
+	}
+
+	// Mapper
+	if (mapper != nullptr) {
+		s.mapper_data = mapper->serialize_state();
+	}
+
+	return s;
+}
+
+void NESCPU::restore_state(const SaveState &s) {
+	if (!s.valid) {
+		return;
+	}
+
+	// CPU
+	a = s.a; x = s.x; y = s.y; pc = s.pc; sp = s.sp;
+	nmi_pending = s.nmi_pending;
+	c_flag = s.c_flag; z_flag = s.z_flag; i_flag = s.i_flag;
+	d_flag = s.d_flag; v_flag = s.v_flag; n_flag = s.n_flag;
+	cycles = s.cycles;
+	dma_stall_cycles = s.dma_stall_cycles;
+	memory = s.memory;
+
+	// PPU
+	if (native_ppu != nullptr) {
+		native_ppu->set_control(s.ppu_control);
+		native_ppu->set_mask(s.ppu_mask);
+		native_ppu->set_status(s.ppu_status);
+		native_ppu->set_oam_address(s.ppu_oam_address);
+		native_ppu->set_vram_address(s.ppu_vram_address);
+		native_ppu->set_temporary_address(s.ppu_temporary_address);
+		native_ppu->set_fine_x(s.ppu_fine_x);
+		native_ppu->set_scroll_x(s.ppu_scroll_x);
+		native_ppu->set_scroll_y(s.ppu_scroll_y);
+		native_ppu->set_read_buffer(s.ppu_read_buffer);
+		native_ppu->set_open_bus(s.ppu_open_bus);
+		native_ppu->set_dot(s.ppu_dot);
+		native_ppu->set_scanline(s.ppu_scanline);
+		native_ppu->set_frame(s.ppu_frame);
+		native_ppu->set_write_toggle(s.ppu_write_toggle);
+		native_ppu->set_nametable_ram(s.ppu_nametable_ram);
+		native_ppu->set_palette_ram(s.ppu_palette_ram);
+		native_ppu->set_oam(s.ppu_oam);
+	}
+
+	// Mapper
+	if (mapper != nullptr) {
+		mapper->deserialize_state(s.mapper_data);
+	}
+
+	cycle_accumulator = 0.0;
+}
+
+void NESCPU::save_quick_state() {
+	if (!rom_loaded) return;
+	quick_state = capture_state();
+	UtilityFunctions::print("Saved quick state!");
+}
+
+bool NESCPU::load_quick_state() {
+	if (!rom_loaded || !quick_state.valid) return false;
+	restore_state(quick_state);
+	UtilityFunctions::print("Loaded quick state!");
+	return true;
+}

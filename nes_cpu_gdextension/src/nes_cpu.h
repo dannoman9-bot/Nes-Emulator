@@ -1,11 +1,16 @@
 #ifndef NES_CPU_H
 #define NES_CPU_H
 
+#include "mapper.h"
+#include <memory>
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/node.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 
 namespace godot {
+
+class NESAPU;
+class NESPPU;
 
 // Ricoh 2A03 CPU node. PPU stays a separate node named "PPU" and is
 // reached with the same method/property names the GDScript used.
@@ -13,7 +18,44 @@ class NESCPU : public Node {
 	GDCLASS(NESCPU, Node)
 
 private:
+   
+   struct SaveState {
+		bool valid = false;
+		// CPU
+		int a = 0, x = 0, y = 0, pc = 0, sp = 0xFD;
+		bool nmi_pending = false, c_flag = false, z_flag = false, i_flag = true;
+		bool d_flag = false, v_flag = false, n_flag = false;
+		int cycles = 0, dma_stall_cycles = 0;
+		PackedByteArray memory;
+
+		// PPU
+		int ppu_control = 0, ppu_mask = 0, ppu_status = 0, ppu_oam_address = 0;
+		int ppu_vram_address = 0, ppu_temporary_address = 0, ppu_fine_x = 0;
+		int ppu_scroll_x = 0, ppu_scroll_y = 0, ppu_read_buffer = 0, ppu_open_bus = 0;
+		int ppu_dot = 0, ppu_scanline = 261, ppu_frame = 0;
+		bool ppu_write_toggle = false;
+		PackedByteArray ppu_nametable_ram, ppu_palette_ram, ppu_oam;
+
+		// Mapper
+		std::vector<uint8_t> mapper_data;
+	};
+
+	SaveState quick_state;
+	SaveState capture_state() const;
+	void restore_state(const SaveState &state);
+
+   
+   double speed_scale = 1.0;
+   
+   String current_rom_path;
+   bool has_battery = false;
+   void save_battery_ram();
+   void load_battery_ram();
+
+	std::unique_ptr<Mapper> mapper;
 	Node *ppu = nullptr;
+	NESPPU *native_ppu = nullptr;
+	NESAPU *apu = nullptr;
 
 	int a = 0;
 	int x = 0;
@@ -88,6 +130,15 @@ protected:
 	static void _bind_methods();
 
 public:
+   void save_quick_state();
+	bool load_quick_state();
+
+   
+   void set_speed_scale(double value);
+   double get_speed_scale() const;
+
+   void _exit_tree() override;
+
 	NESCPU();
 	~NESCPU();
 
@@ -102,7 +153,7 @@ public:
 	void reset();
 	void load_program(const PackedByteArray &program, int start_address = 0x8000);
 	bool load_ines_rom(const String &path);
-   void set_controller_buttons(int buttons);
+	void set_controller_buttons(int buttons);
 	void set_suppress_unknown_opcode_warnings(bool value);
 	bool get_suppress_unknown_opcode_warnings() const;
 

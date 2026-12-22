@@ -5,12 +5,15 @@
 #include <godot_cpp/classes/node.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 
+class Mapper;
+
 namespace godot {
 
 class NESPPU : public Node {
     GDCLASS(NESPPU, Node)
 
 private:
+    Mapper *mapper = nullptr;
     int control = 0;
     int mask = 0;
     int status = 0;
@@ -51,15 +54,15 @@ protected:
 public:
     NESPPU() = default;
     ~NESPPU() = default;
+
+    void set_mapper(Mapper *new_mapper);
+    int get_pattern_byte(int address) const;
     
-   
     int mirroring = 0; // 0 = horizontal, 1 = vertical
     bool four_screen = false;
     
-    
     void set_mirroring(int value);
     int get_mirroring() const;
-   
    
     void set_four_screen(bool value);
     bool get_four_screen() const;
@@ -70,7 +73,6 @@ public:
     PackedInt32Array get_scanline_scroll_x() const;
     PackedInt32Array get_scanline_scroll_y() const;
     
-    
     void test_mirroring();
     void _ready() override;
     void clock(int ppu_cycles);
@@ -78,7 +80,6 @@ public:
     void cpu_write_register(int register_address, int value);
     int ppu_read(int address) const;
     void ppu_write(int address, int value);
-
 
     int get_control() const; void set_control(int value);
     int get_mask() const; void set_mask(int value);

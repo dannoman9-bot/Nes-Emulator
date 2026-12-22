@@ -2,6 +2,8 @@
 #include "nes_cpu.h"
 #include "nes_ppu.h"
 #include "nes_renderer.h"
+#include "nes_apu.h"
+
 
 #include <gdextension_interface.h>
 #include <godot_cpp/core/defs.hpp>
@@ -17,6 +19,8 @@ void initialize_nes_cpu_module(ModuleInitializationLevel p_level) {
     GDREGISTER_CLASS(NESCPU);
     GDREGISTER_CLASS(NESPPU);
     GDREGISTER_CLASS(NESRenderer);
+    GDREGISTER_CLASS(NESAPU);
+
 }
 
 void uninitialize_nes_cpu_module(ModuleInitializationLevel p_level) {

@@ -14,12 +14,15 @@
 
 namespace godot {
 
+class NESPPU;
+
 class NESRenderer : public TextureRect {
     GDCLASS(NESRenderer, TextureRect)
 
 private:
     NodePath ppu_path = NodePath("../CPU/PPU");
     Node *ppu = nullptr;
+    NESPPU *native_ppu = nullptr;
     Ref<Image> framebuffer;
     Ref<ImageTexture> framebuffer_texture;
     int last_frame = -1;
@@ -32,6 +35,9 @@ private:
     int status = 0;
     int scroll_x = 0;
     int scroll_y = 0;
+    int temporary_address = 0;
+    int vram_address = 0;
+
     std::vector<uint8_t> background_opaque = std::vector<uint8_t>(256 * 240, 0);
     int frame_width = 256;
     int frame_height = 240;

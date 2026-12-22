@@ -1,4 +1,6 @@
 #include "nes_renderer.h"
+#include "nes_ppu.h"
+
 #include <vector>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -13,9 +15,9 @@ void NESRenderer::_bind_methods() {
     ClassDB::bind_method(D_METHOD("render_now"), &NESRenderer::render_now);
     ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "ppu_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node"), "set_ppu_path", "get_ppu_path");
     ClassDB::bind_method(
-    D_METHOD("_on_scanline_started", "y"),
-    &NESRenderer::_on_scanline_started
-);
+        D_METHOD("_on_scanline_started", "y"),
+        &NESRenderer::_on_scanline_started
+    );
 }
 
 void NESRenderer::_ready() {
@@ -68,6 +70,8 @@ void NESRenderer::connect_to_ppu() {
         return;
     }
 
+    native_ppu = Object::cast_to<NESPPU>(ppu);
+
     Callable callback = callable_mp(
         this,
         &NESRenderer::_on_scanline_started
@@ -91,12 +95,12 @@ void NESRenderer::_on_scanline_started(int y) {
 void NESRenderer::set_ppu_path(const NodePath &path) {
     ppu_path = path;
     ppu = nullptr;
+    native_ppu = nullptr;
 }
 NodePath NESRenderer::get_ppu_path() const { return ppu_path; }
 void NESRenderer::render_now() { if (ppu != nullptr) render_frame(); }
 
 Color NESRenderer::nes_color(int index) {
-    // Common 2C02 palette approximation; color emphasis and composite artifacts are not modeled.
     static const uint8_t rgb[64][3] = {
         {84,84,84},{0,30,116},{8,16,144},{48,0,136},{68,0,100},{92,0,48},{84,4,0},{60,24,0},
         {32,42,0},{8,58,0},{0,64,0},{0,60,0},{0,50,60},{0,0,0},{0,0,0},{0,0,0},
@@ -121,19 +125,16 @@ int NESRenderer::read_nametable(int address) const {
         physical_table = table;
     } else if (mirroring == 0) {
         physical_table = table / 2;
-    } else {
+    } else if (mirroring == 1) {
         physical_table = table % 2;
+    } else if (mirroring == 2) {
+        physical_table = 0;
+    } else {
+        physical_table = 1;
     }
-      
+
     int physical = physical_table * 0x400 + offset;  
     if (nametable_ram.size() < 0x800) return 0;
-    if (physical < 0 || physical >= 0x800) {
-        UtilityFunctions::print(
-            "NAMETABLE ADDRESS OUT OF RANGE: ", physical,
-            " | table: ", table,
-            " | physical_table: ", physical_table
-        );
-    }
     return nametable_ram[physical & 0x7FF];
 }
 
@@ -145,27 +146,30 @@ int NESRenderer::read_palette(int address) const {
 }
 
 int NESRenderer::pattern_pixel(int tile_index, int px, int py, bool sprite_table_8x8) const {
+    if (native_ppu == nullptr) {
+        return 0;
+    }
     int table_base = sprite_table_8x8 ? ((control & 0x08) ? 0x1000 : 0) : ((control & 0x10) ? 0x1000 : 0);
     int address = table_base + (tile_index & 0xFF) * 16 + (py & 7);
-    int lo = pattern_ram[address & 0x1FFF];
-    int hi = pattern_ram[(address + 8) & 0x1FFF];
+    int lo = native_ppu->get_pattern_byte(address);
+    int hi = native_ppu->get_pattern_byte(address + 8);
     int bit = 7 - (px & 7);
     return ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
 }
 
-
 int NESRenderer::background_pixel(int x, int y, int &palette_number) const {
-    const int base_table_x = control & 1;
-    const int base_table_y = (control >> 1) & 1;
-
+    const int base_table_x = (vram_address >> 10) & 1;
+    const int base_table_y = (vram_address >> 11) & 1;
+    const int coarse_y = (vram_address >> 5) & 0x1F;
+    const int fine_y = (vram_address >> 12) & 0x07;
+   
     const int world_x = x + scroll_x;
-    const int world_y = y + scroll_y;
-
     const int table_x = (base_table_x + world_x / 256) & 1;
-    const int table_y = (base_table_y + world_y / 240) & 1;
-
     const int local_x = world_x % 256;
-    const int local_y = world_y % 240;
+   
+    const int table_y = base_table_y;
+    const int local_y = ((coarse_y << 3) | fine_y) % 240;
+
 
     const int table_address =
         0x2000 + (table_y * 2 + table_x) * 0x400;
@@ -194,22 +198,10 @@ int NESRenderer::background_pixel(int x, int y, int &palette_number) const {
     const int shift = ((tile_y & 2) << 1) | (tile_x & 2);
 
     palette_number = (attribute >> shift) & 3;
-    if (x == 0 || x == 255) {
-        UtilityFunctions::print(
-            "X=", x,
-            " scroll=", scroll_x,
-            " world_x=", world_x,
-            " table_x=", table_x,
-            " table_y=", table_y,
-            " mirroring=", mirroring
-        );
-    }
     return pixel;
 }
 
-
 void NESRenderer::refresh_ppu_state() {
-    pattern_ram = ppu->get("pattern_ram");
     nametable_ram = ppu->get("nametable_ram");
     palette_ram = ppu->get("palette_ram");
     mirroring = ppu->call("get_mirroring");
@@ -219,6 +211,8 @@ void NESRenderer::refresh_ppu_state() {
     control = (int)ppu->get("control");
     mask = (int)ppu->get("mask");
     status = (int)ppu->get("status");
+    temporary_address = (int)ppu->call("get_temporary_address");
+    vram_address = (int)ppu->call("get_vram_address");
 
     scroll_x = (int)ppu->get("scroll_x");
     scroll_y = (int)ppu->get("scroll_y");
@@ -231,14 +225,16 @@ void NESRenderer::render_scanline(int y) {
         return;
     }
 
+    if (native_ppu == nullptr) {
+        native_ppu = Object::cast_to<NESPPU>(ppu);
+    }
+
     if (y < 0 || y >= frame_height) {
         return;
     }
 
     const int current_frame = (int)ppu->get("frame");
 
-    // The PPU has entered a new frame.
-    // Upload the previous completed framebuffer first.
     if (current_frame != last_frame) {
         if (last_frame != -1) {
             framebuffer_texture->update(framebuffer);
@@ -299,7 +295,7 @@ void NESRenderer::render_background_scanline(int y) {
 void NESRenderer::render_sprites_scanline(int y) {
     if ((mask & 0x10) == 0 ||
         oam.size() < 256 ||
-        pattern_ram.size() < 0x2000) {
+        native_ppu == nullptr) {
         return;
     }
 
@@ -313,7 +309,6 @@ void NESRenderer::render_sprites_scanline(int y) {
     bool sprite_overflow = false;
     bool sprite_zero_hit = false;
 
-    // Find the sprites belonging to this scanline.
     for (int i = 0; i < 64; ++i) {
         const int sy = static_cast<int>(oam[i * 4]) + 1;
 
@@ -364,13 +359,12 @@ void NESRenderer::render_sprites_scanline(int y) {
         const int address =
             table_base + tile_number * 16 + row;
 
-        if (address < 0 ||
-            address + 8 >= pattern_ram.size()) {
+        if (address < 0) {
             continue;
         }
 
-        const int low = static_cast<int>(pattern_ram[address]);
-        const int high = static_cast<int>(pattern_ram[address + 8]);
+        const int low = native_ppu->get_pattern_byte(address);
+        const int high = native_ppu->get_pattern_byte(address + 8);
 
         for (int px = 0; px < 8; ++px) {
             const int x = sx + px;
@@ -429,7 +423,6 @@ void NESRenderer::render_sprites_scanline(int y) {
         }
     }
 
-    // Preserve status bits already set by the PPU.
     int current_status = (int)ppu->get("status");
 
     if (sprite_overflow) {
@@ -443,42 +436,27 @@ void NESRenderer::render_sprites_scanline(int y) {
     ppu->set("status", current_status);
 }
 
-
-
 void NESRenderer::render_frame() {
-    if (framebuffer.is_null() || framebuffer_texture.is_null()) return;
-    pattern_ram = ppu->get("pattern_ram");
+    if (framebuffer.is_null() || framebuffer_texture.is_null() || ppu == nullptr) return;
+    if (native_ppu == nullptr) {
+        native_ppu = Object::cast_to<NESPPU>(ppu);
+    }
     nametable_ram = ppu->get("nametable_ram");
     palette_ram = ppu->get("palette_ram");
-    mirroring = (int)ppu->get("mirroring");
-    four_screen = (bool)ppu->get("four_screen");
+    mirroring = (int)ppu->call("get_mirroring");
+    four_screen = (bool)ppu->call("get_four_screen");
     oam = ppu->get("oam");
     control = (int)ppu->get("control");
     mask = (int)ppu->get("mask");
     status = (int)ppu->get("status");
     scroll_x = (int)ppu->get("scroll_x");
     scroll_y = (int)ppu->get("scroll_y");
+    temporary_address = (int)ppu->call("get_temporary_address");
     scanline_scroll_x = ppu->call("get_scanline_scroll_x");
     scanline_scroll_y = ppu->call("get_scanline_scroll_y");
-    scanline_vram_address =
-        ppu->call("get_scanline_vram_address");
-   
-    scanline_fine_x =
-        ppu->call("get_scanline_fine_x");
-    
-    /*for (int i = 0; i < scanline_scroll_x.size(); i += 16) {
-        UtilityFunctions::print(
-            "Scanline ", i,
-            " | X: ", scanline_scroll_x[i],
-            " | Y: ", scanline_scroll_y[i]
-        );
-    }*/
-    
-    const int sprite_address =
-        ((control & 0x08) ? 0x1000 : 0) +
-        static_cast<int>(oam[1]) * 16;
+    scanline_vram_address = ppu->call("get_scanline_vram_address");
+    scanline_fine_x = ppu->call("get_scanline_fine_x");
 
-    
     render_background();
     render_sprites();
     framebuffer_texture->update(framebuffer);
@@ -525,11 +503,9 @@ void NESRenderer::render_background() {
     }
 }
 
-
-
 void NESRenderer::render_sprites() {
     if (ppu == nullptr || (mask & 0x10) == 0 ||
-        oam.size() < 256 || pattern_ram.size() < 0x2000) {
+        oam.size() < 256 || native_ppu == nullptr) {
         return;
     }
 
@@ -543,7 +519,6 @@ void NESRenderer::render_sprites() {
     std::vector<uint8_t> sprite_claimed(
         frame_width * frame_height, 0);
 
-    // Evaluate each scanline independently, preserving OAM order.
     for (int y = 0; y < frame_height; ++y) {
         std::vector<int> scanline_sprites;
         scanline_sprites.reserve(8);
@@ -594,12 +569,12 @@ void NESRenderer::render_sprites() {
             const int address =
                 table_base + tile_number * 16 + row;
 
-            if (address < 0 || address + 8 >= pattern_ram.size()) {
+            if (address < 0) {
                 continue;
             }
 
-            const int low = static_cast<int>(pattern_ram[address]);
-            const int high = static_cast<int>(pattern_ram[address + 8]);
+            const int low = native_ppu->get_pattern_byte(address);
+            const int high = native_ppu->get_pattern_byte(address + 8);
 
             for (int px = 0; px < 8; ++px) {
                 const int x = sx + px;
@@ -623,7 +598,6 @@ void NESRenderer::render_sprites() {
 
                 const int index = y * frame_width + x;
 
-                // Earlier OAM entries own overlapping sprite pixels.
                 if (sprite_claimed[index]) {
                     continue;
                 }
@@ -635,7 +609,6 @@ void NESRenderer::render_sprites() {
                     (x >= 8 || (mask & 0x02) != 0) &&
                     background_opaque[index] != 0;
 
-                // Sprite-zero hit cannot occur at X = 255.
                 if (i == 0 && bg_opaque && x < 255 &&
                     (mask & 0x18) == 0x18) {
                     sprite_zero_hit = true;
@@ -654,7 +627,6 @@ void NESRenderer::render_sprites() {
         }
     }
 
-    // Preserve VBlank and unrelated status bits.
     int current_status = static_cast<int>(ppu->get("status"));
     current_status &= ~0x60;
 

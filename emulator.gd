@@ -10,24 +10,34 @@ var status_label: Label
 func _process(_delta: float) -> void:
 	var buttons := 0
 
-	if Input.is_key_pressed(KEY_X):
+	if Input.is_action_pressed("nes_a"):
 		buttons |= 0x01 # A
-	if Input.is_key_pressed(KEY_Z):
+	if Input.is_action_pressed("nes_b"):
 		buttons |= 0x02 # B
-	if Input.is_key_pressed(KEY_SHIFT):
+	if Input.is_action_pressed("nes_select"):
 		buttons |= 0x04 # Select
-	if Input.is_key_pressed(KEY_P):
+	if Input.is_action_pressed("nes_start"):
 		buttons |= 0x08 # Start
-	if Input.is_key_pressed(KEY_UP):
+	if Input.is_action_pressed("nes_up"):
 		buttons |= 0x10 # Up
-	if Input.is_key_pressed(KEY_DOWN):
+	if Input.is_action_pressed("nes_down"):
 		buttons |= 0x20 # Down
-	if Input.is_key_pressed(KEY_LEFT):
+	if Input.is_action_pressed("nes_left"):
 		buttons |= 0x40 # Left
-	if Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_action_pressed("nes_right"):
 		buttons |= 0x80 # Right
 	
+	if Input.is_action_just_pressed("emu_save_state"):
+		cpu.save_quick_state()
+	if Input.is_action_just_pressed("emu_load_state"):
+		cpu.load_quick_state()
+	
 	cpu.set_controller_buttons(buttons)
+	
+	if Input.is_action_just_pressed("emu_slowdown"):
+		cpu.set_speed_scale(0.5)
+	if Input.is_action_just_released("emu_slowdown"):
+		cpu.set_speed_scale(1)
 
 
 func _ready() -> void:
