@@ -1,50 +1,59 @@
 extends PanelContainer
 
-const CONFIG_PATH := "user://controls.cfg"
+const DEFAULT_JSON_PATH := "user://controls.json"
 const JOY_DEADZONE := 0.5
 
-# Action -> [Display Name, Default Key, Default Joypad Button]
 const DEFAULT_ACTIONS := {
-	"nes_a":          ["A Button",      KEY_Z,     JOY_BUTTON_A],
-	"nes_b":          ["B Button",      KEY_X,     JOY_BUTTON_X],
-	"nes_select":     ["Select",        KEY_SHIFT, JOY_BUTTON_BACK],
-	"nes_start":      ["Start",         KEY_ENTER, JOY_BUTTON_START],
-	"nes_up":         ["D-Pad Up",      KEY_UP,    JOY_BUTTON_DPAD_UP],
-	"nes_down":       ["D-Pad Down",    KEY_DOWN,  JOY_BUTTON_DPAD_DOWN],
-	"nes_left":       ["D-Pad Left",    KEY_LEFT,  JOY_BUTTON_DPAD_LEFT],
-	"nes_right":      ["D-Pad Right",   KEY_RIGHT, JOY_BUTTON_DPAD_RIGHT],
-	"emu_save_state": ["Save State",    KEY_F5,    JOY_BUTTON_LEFT_SHOULDER],
-	"emu_load_state": ["Load State",    KEY_F8,    JOY_BUTTON_RIGHT_SHOULDER],
-	"emu_slowdown":   ["Hold Slowdown", KEY_TAB,   JOY_BUTTON_Y],
+	"nes_a":          ["A Button",      [KEY_Z],            [JOY_BUTTON_A]],
+	"nes_b":          ["B Button",      [KEY_X],            [JOY_BUTTON_X]],
+	"nes_select":     ["Select",        [KEY_SHIFT],        [JOY_BUTTON_BACK]],
+	"nes_start":      ["Start",         [KEY_ENTER],        [JOY_BUTTON_START]],
+	"nes_up":         ["D-Pad Up",      [KEY_UP, KEY_W],    [JOY_BUTTON_DPAD_UP]],
+	"nes_down":       ["D-Pad Down",    [KEY_DOWN, KEY_S],  [JOY_BUTTON_DPAD_DOWN]],
+	"nes_left":       ["D-Pad Left",    [KEY_LEFT, KEY_A],  [JOY_BUTTON_DPAD_LEFT]],
+	"nes_right":      ["D-Pad Right",   [KEY_RIGHT, KEY_D], [JOY_BUTTON_DPAD_RIGHT]],
+	"emu_save_state": ["Save State",    [KEY_F5],           [JOY_BUTTON_LEFT_SHOULDER]],
+	"emu_load_state": ["Load State",    [KEY_F8],           [JOY_BUTTON_RIGHT_SHOULDER]],
+	"emu_slowdown":   ["Hold Slowdown", [KEY_TAB],          [JOY_BUTTON_Y]],
 }
 
 const JOY_BUTTON_NAMES := {
-	JOY_BUTTON_A: "Pad A / Cross",
-	JOY_BUTTON_B: "Pad B / Circle",
-	JOY_BUTTON_X: "Pad X / Square",
-	JOY_BUTTON_Y: "Pad Y / Triangle",
-	JOY_BUTTON_BACK: "Pad Back / Select",
-	JOY_BUTTON_GUIDE: "Pad Guide",
+	JOY_BUTTON_A: "Pad A",
+	JOY_BUTTON_B: "Pad B",
+	JOY_BUTTON_X: "Pad X",
+	JOY_BUTTON_Y: "Pad Y",
+	JOY_BUTTON_BACK: "Pad Select",
 	JOY_BUTTON_START: "Pad Start",
-	JOY_BUTTON_LEFT_STICK: "Pad L3",
-	JOY_BUTTON_RIGHT_STICK: "Pad R3",
-	JOY_BUTTON_LEFT_SHOULDER: "Pad LB / L1",
-	JOY_BUTTON_RIGHT_SHOULDER: "Pad RB / R1",
-	JOY_BUTTON_DPAD_UP: "Pad D-Pad Up",
-	JOY_BUTTON_DPAD_DOWN: "Pad D-Pad Down",
-	JOY_BUTTON_DPAD_LEFT: "Pad D-Pad Left",
-	JOY_BUTTON_DPAD_RIGHT: "Pad D-Pad Right",
+	JOY_BUTTON_LEFT_SHOULDER: "Pad LB",
+	JOY_BUTTON_RIGHT_SHOULDER: "Pad RB",
+	JOY_BUTTON_DPAD_UP: "Pad Up",
+	JOY_BUTTON_DPAD_DOWN: "Pad Down",
+	JOY_BUTTON_DPAD_LEFT: "Pad Left",
+	JOY_BUTTON_DPAD_RIGHT: "Pad Right",
+}
+
+const MOUSE_BUTTON_NAMES := {
+	MOUSE_BUTTON_LEFT: "Mouse Left",
+	MOUSE_BUTTON_RIGHT: "Mouse Right",
+	MOUSE_BUTTON_MIDDLE: "Mouse Middle",
+	MOUSE_BUTTON_WHEEL_UP: "Wheel Up",
+	MOUSE_BUTTON_WHEEL_DOWN: "Wheel Down",
+	MOUSE_BUTTON_XBUTTON1: "Mouse X1",
+	MOUSE_BUTTON_XBUTTON2: "Mouse X2",
 }
 
 @onready var button_list: VBoxContainer = $ButtonList
 
 var listening_action: String = ""
-var listening_button: Button = null
-var action_buttons: Dictionary = {}
+var listening_label: Label = null
+var binding_labels: Dictionary = {}
+var save_dialog: FileDialog
+var load_dialog: FileDialog
 
 func _ready() -> void:
 	_setup_default_actions()
-	_load_bindings()
+	_setup_file_dialogs()
+	_load_json(DEFAULT_JSON_PATH)
 	_build_ui()
 	set_process_input(false)
 
@@ -53,47 +62,97 @@ func _setup_default_actions() -> void:
 		if not InputMap.has_action(action):
 			InputMap.add_action(action, JOY_DEADZONE)
 		if InputMap.action_get_events(action).is_empty():
-			_add_default_events(action)
+			_apply_default_to_action(action)
 
-func _add_default_events(action: String) -> void:
-	var key_ev := InputEventKey.new()
-	key_ev.physical_keycode = DEFAULT_ACTIONS[action][1]
-	InputMap.action_add_event(action, key_ev)
+func _setup_file_dialogs() -> void:
+	save_dialog = FileDialog.new()
+	save_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	save_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	save_dialog.filters = PackedStringArray(["*.json ; Control Profiles"])
+	save_dialog.current_file = "nes_controls.json"
+	save_dialog.file_selected.connect(_on_save_file_selected)
+	add_child(save_dialog)
 
-	var joy_ev := InputEventJoypadButton.new()
-	joy_ev.button_index = DEFAULT_ACTIONS[action][2]
-	InputMap.action_add_event(action, joy_ev)
+	load_dialog = FileDialog.new()
+	load_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	load_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	load_dialog.filters = PackedStringArray(["*.json ; Control Profiles"])
+	load_dialog.file_selected.connect(_on_load_file_selected)
+	add_child(load_dialog)
+
+func _apply_default_to_action(action: String) -> void:
+	InputMap.action_erase_events(action)
+	for keycode in DEFAULT_ACTIONS[action][1]:
+		var k := InputEventKey.new()
+		k.physical_keycode = keycode
+		InputMap.action_add_event(action, k)
+	for btn in DEFAULT_ACTIONS[action][2]:
+		var jb := InputEventJoypadButton.new()
+		jb.button_index = btn
+		InputMap.action_add_event(action, jb)
 
 func _build_ui() -> void:
 	for child in button_list.get_children():
 		child.queue_free()
-	action_buttons.clear()
+	binding_labels.clear()
 
 	for action in DEFAULT_ACTIONS:
 		var row := HBoxContainer.new()
-		var label := Label.new()
-		label.text = DEFAULT_ACTIONS[action][0]
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 8)
 
-		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(210, 0)
-		btn.text = _get_action_binding_text(action)
-		btn.pressed.connect(_start_rebind.bind(action, btn))
+		var name_lbl := Label.new()
+		name_lbl.text = DEFAULT_ACTIONS[action][0]
+		name_lbl.custom_minimum_size = Vector2(120, 0)
 
-		row.add_child(label)
-		row.add_child(btn)
+		var binds_lbl := Label.new()
+		binds_lbl.text = _get_action_binding_text(action)
+		binds_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		binds_lbl.clip_text = true
+
+		var add_btn := Button.new()
+		add_btn.text = "+ Add"
+		add_btn.pressed.connect(_start_rebind.bind(action, binds_lbl))
+
+		var clear_btn := Button.new()
+		clear_btn.text = "Clear"
+		clear_btn.pressed.connect(_clear_action.bind(action, binds_lbl))
+
+		row.add_child(name_lbl)
+		row.add_child(binds_lbl)
+		row.add_child(add_btn)
+		row.add_child(clear_btn)
 		button_list.add_child(row)
-		action_buttons[action] = btn
+		binding_labels[action] = binds_lbl
+
+	# Bottom bar: Save Preset / Load Preset / Reset Defaults
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 8)
+
+	var save_btn := Button.new()
+	save_btn.text = "Save Preset..."
+	save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_btn.pressed.connect(func(): save_dialog.popup_centered(Vector2i(600, 400)))
+
+	var load_btn := Button.new()
+	load_btn.text = "Load Preset..."
+	load_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load_btn.pressed.connect(func(): load_dialog.popup_centered(Vector2i(600, 400)))
 
 	var reset_btn := Button.new()
 	reset_btn.text = "Reset Defaults"
+	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	reset_btn.pressed.connect(_reset_defaults)
-	button_list.add_child(reset_btn)
 
-func _start_rebind(action: String, btn: Button) -> void:
+	footer.add_child(save_btn)
+	footer.add_child(load_btn)
+	footer.add_child(reset_btn)
+	button_list.add_child(footer)
+
+func _start_rebind(action: String, lbl: Label) -> void:
 	listening_action = action
-	listening_button = btn
-	btn.text = "Press key or pad button..."
+	listening_label = lbl
+	lbl.text = "Press key, mouse button, or pad input (Esc to cancel)..."
+	await get_tree().process_frame
 	set_process_input(true)
 
 func _input(event: InputEvent) -> void:
@@ -107,116 +166,131 @@ func _input(event: InputEvent) -> void:
 			_finish_rebind()
 			get_viewport().set_input_as_handled()
 			return
-		var key_ev := InputEventKey.new()
-		key_ev.physical_keycode = event.physical_keycode
-		valid_event = key_ev
+		var k := InputEventKey.new()
+		k.physical_keycode = event.physical_keycode
+		valid_event = k
+
+	elif event is InputEventMouseButton and event.pressed:
+		var mb := InputEventMouseButton.new()
+		mb.button_index = event.button_index
+		valid_event = mb
 
 	elif event is InputEventJoypadButton and event.pressed:
-		var joy_ev := InputEventJoypadButton.new()
-		joy_ev.button_index = event.button_index
-		valid_event = joy_ev
+		var jb := InputEventJoypadButton.new()
+		jb.button_index = event.button_index
+		valid_event = jb
 
 	elif event is InputEventJoypadMotion and abs(event.axis_value) > 0.7:
-		var motion_ev := InputEventJoypadMotion.new()
-		motion_ev.axis = event.axis
-		motion_ev.axis_value = sign(event.axis_value)
-		valid_event = motion_ev
+		var ja := InputEventJoypadMotion.new()
+		ja.axis = event.axis
+		ja.axis_value = sign(event.axis_value)
+		valid_event = ja
 
 	if valid_event != null:
 		get_viewport().set_input_as_handled()
-		# Replace only the matching device type (keep keyboard binding when rebinding gamepad, and vice versa!)
-		_replace_device_event(listening_action, valid_event)
-		_save_bindings()
+		if not InputMap.action_has_event(listening_action, valid_event):
+			InputMap.action_add_event(listening_action, valid_event)
+			_save_json(DEFAULT_JSON_PATH)
 		_finish_rebind()
 
 func _finish_rebind() -> void:
-	if listening_button != null and not listening_action.is_empty():
-		listening_button.text = _get_action_binding_text(listening_action)
+	if listening_label != null and not listening_action.is_empty():
+		listening_label.text = _get_action_binding_text(listening_action)
 	listening_action = ""
-	listening_button = null
+	listening_label = null
 	set_process_input(false)
 
-func _replace_device_event(action: String, new_event: InputEvent) -> void:
-	var is_new_key := new_event is InputEventKey
-	var existing := InputMap.action_get_events(action)
-	for ev in existing:
-		if is_new_key and ev is InputEventKey:
-			InputMap.action_erase_event(action, ev)
-		elif not is_new_key and (ev is InputEventJoypadButton or ev is InputEventJoypadMotion):
-			InputMap.action_erase_event(action, ev)
-	InputMap.action_add_event(action, new_event)
+func _clear_action(action: String, lbl: Label) -> void:
+	InputMap.action_erase_events(action)
+	lbl.text = "Unbound"
+	_save_json(DEFAULT_JSON_PATH)
+
+func _refresh_all_labels() -> void:
+	for action in DEFAULT_ACTIONS:
+		if binding_labels.has(action):
+			binding_labels[action].text = _get_action_binding_text(action)
 
 func _get_action_binding_text(action: String) -> String:
 	var parts: Array[String] = []
 	for ev in InputMap.action_get_events(action):
 		if ev is InputEventKey:
 			parts.append(OS.get_keycode_string(ev.physical_keycode))
+		elif ev is InputEventMouseButton:
+			parts.append(MOUSE_BUTTON_NAMES.get(ev.button_index, "Mouse " + str(ev.button_index)))
 		elif ev is InputEventJoypadButton:
-			parts.append(JOY_BUTTON_NAMES.get(ev.button_index, "Pad Btn " + str(ev.button_index)))
+			parts.append(JOY_BUTTON_NAMES.get(ev.button_index, "Pad " + str(ev.button_index)))
 		elif ev is InputEventJoypadMotion:
 			var dir := "+" if ev.axis_value > 0 else "-"
 			parts.append("Axis %d (%s)" % [ev.axis, dir])
-	return " / ".join(parts) if not parts.is_empty() else "Unbound"
+	return ", ".join(parts) if not parts.is_empty() else "Unbound"
 
-func _save_bindings() -> void:
-	var cfg := ConfigFile.new()
+func _on_save_file_selected(path: String) -> void:
+	_save_json(path)
+
+func _on_load_file_selected(path: String) -> void:
+	_load_json(path)
+	_save_json(DEFAULT_JSON_PATH)
+	_refresh_all_labels()
+
+func _save_json(path: String) -> void:
+	var data := {}
 	for action in DEFAULT_ACTIONS:
-		var serialized: Array = []
+		var list := []
 		for ev in InputMap.action_get_events(action):
 			if ev is InputEventKey:
-				serialized.append({"type": "key", "code": ev.physical_keycode})
+				list.append({"type": "key", "code": ev.physical_keycode})
+			elif ev is InputEventMouseButton:
+				list.append({"type": "mouse", "btn": ev.button_index})
 			elif ev is InputEventJoypadButton:
-				serialized.append({"type": "joy_btn", "btn": ev.button_index})
+				list.append({"type": "joy_btn", "btn": ev.button_index})
 			elif ev is InputEventJoypadMotion:
-				serialized.append({"type": "joy_axis", "axis": ev.axis, "val": ev.axis_value})
-		cfg.set_value("controls", action, serialized)
-	cfg.save(CONFIG_PATH)
+				list.append({"type": "joy_axis", "axis": ev.axis, "val": ev.axis_value})
+		data[action] = list
 
-func _load_bindings() -> void:
-	var cfg := ConfigFile.new()
-	if cfg.load(CONFIG_PATH) != OK:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(data, "\t"))
+		file.close()
+
+func _load_json(path: String) -> void:
+	if not FileAccess.file_exists(path):
 		return
-	var needs_resave := false
-	for action in DEFAULT_ACTIONS:
-		if cfg.has_section_key("controls", action):
-			var raw = cfg.get_value("controls", action)
-			if typeof(raw) != TYPE_ARRAY:
-				# Old single-int format from earlier script; migrate it cleanly
-				if typeof(raw) == TYPE_INT:
-					InputMap.action_erase_events(action)
-					var k := InputEventKey.new()
-					k.physical_keycode = raw
-					InputMap.action_add_event(action, k)
-					var jb := InputEventJoypadButton.new()
-					jb.button_index = DEFAULT_ACTIONS[action][2]
-					InputMap.action_add_event(action, jb)
-					needs_resave = true
-				continue
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return
+	var parsed = JSON.parse_string(file.get_as_text())
+	file.close()
 
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+
+	for action in DEFAULT_ACTIONS:
+		if parsed.has(action) and typeof(parsed[action]) == TYPE_ARRAY:
 			InputMap.action_erase_events(action)
-			for item in raw:
+			for item in parsed[action]:
+				if typeof(item) != TYPE_DICTIONARY:
+					continue
 				match item.get("type", ""):
 					"key":
 						var k := InputEventKey.new()
-						k.physical_keycode = item["code"]
+						k.physical_keycode = int(item.get("code", 0))
 						InputMap.action_add_event(action, k)
+					"mouse":
+						var mb := InputEventMouseButton.new()
+						mb.button_index = int(item.get("btn", 0))
+						InputMap.action_add_event(action, mb)
 					"joy_btn":
 						var jb := InputEventJoypadButton.new()
-						jb.button_index = item["btn"]
+						jb.button_index = int(item.get("btn", 0))
 						InputMap.action_add_event(action, jb)
 					"joy_axis":
 						var ja := InputEventJoypadMotion.new()
-						ja.axis = item["axis"]
-						ja.axis_value = item["val"]
+						ja.axis = int(item.get("axis", 0))
+						ja.axis_value = float(item.get("val", 0.0))
 						InputMap.action_add_event(action, ja)
-	if needs_resave:
-		_save_bindings()
-
 
 func _reset_defaults() -> void:
 	for action in DEFAULT_ACTIONS:
-		InputMap.action_erase_events(action)
-		_add_default_events(action)
-		if action_buttons.has(action):
-			action_buttons[action].text = _get_action_binding_text(action)
-	_save_bindings()
+		_apply_default_to_action(action)
+	_refresh_all_labels()
+	_save_json(DEFAULT_JSON_PATH)
