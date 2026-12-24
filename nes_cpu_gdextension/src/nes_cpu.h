@@ -18,6 +18,11 @@ class NESCPU : public Node {
 	GDCLASS(NESCPU, Node)
 
 private:
+	bool controller_strobe = false;
+	int controller_buttons = 0; // Lower 8 bits = Player 1, Upper 8 bits = Player 2
+	int controller_shift_register = 0;
+	int controller2_shift_register = 0;
+
    
    struct SaveState {
 		bool valid = false;
@@ -80,10 +85,6 @@ private:
 	bool rom_loaded = false;
 	double cycle_accumulator = 0.0;
 
-	bool controller_strobe = false;
-	int controller_buttons = 0;
-	int controller_shift_register = 0;
-
 	int dma_stall_cycles = 0;
 
 	static constexpr double CPU_FREQUENCY = 1789773.0;
@@ -123,6 +124,7 @@ private:
 
 	void latch_controller();
 	int read_controller();
+	int read_controller2();
 	void write_controller(int value);
 	void perform_oam_dma(int page);
 
@@ -130,8 +132,11 @@ protected:
 	static void _bind_methods();
 
 public:
-   void save_quick_state();
+	void save_quick_state();
 	bool load_quick_state();
+	bool save_state_slot(int slot = 0);
+	bool load_state_slot(int slot = 0);
+
 
    
    void set_speed_scale(double value);

@@ -38,6 +38,10 @@ func _process(_delta: float) -> void:
 		cpu.set_speed_scale(0.5)
 	if Input.is_action_just_released("emu_slowdown"):
 		cpu.set_speed_scale(1)
+	if Input.is_action_just_pressed("emu_save_slot_0"):
+		cpu.save_state_slot(0)
+	if Input.is_action_just_pressed("emu_load_slot_0"):
+		cpu.load_state_slot(0)
 
 
 func _ready() -> void:

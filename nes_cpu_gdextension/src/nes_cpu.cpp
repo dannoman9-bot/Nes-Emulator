@@ -50,6 +50,8 @@ void NESCPU::_bind_methods() {
    ClassDB::bind_method(D_METHOD("set_controller_buttons", "buttons"), &NESCPU::set_controller_buttons);
 	ClassDB::bind_method(D_METHOD("save_quick_state"), &NESCPU::save_quick_state);
 	ClassDB::bind_method(D_METHOD("load_quick_state"), &NESCPU::load_quick_state);
+	ClassDB::bind_method(D_METHOD("save_state_slot", "slot"), &NESCPU::save_state_slot, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("load_state_slot", "slot"), &NESCPU::load_state_slot, DEFVAL(0));
 
 
 
@@ -141,6 +143,10 @@ int NESCPU::read_byte(int address) {
 	if (address == 0x4016) {
 		return read_controller();
 	}
+	if (address == 0x4017) {
+		return read_controller2();
+	}
+
 	if (address >= 0x2000 && address <= 0x3FFF) {
 		int register_address = 0x2000 + ((address - 0x2000) % 8);
 		if (ppu == nullptr) {
@@ -190,10 +196,6 @@ void NESCPU::write_byte(int address, int value) {
 		return;
 	}
 	memory.set(address, value);
-}
-
-void NESCPU::set_controller_buttons(int buttons) {
-    controller_buttons = buttons & 0xFF;
 }
 
 void NESCPU::_on_ppu_nmi_requested() {
@@ -424,8 +426,13 @@ int NESCPU::ror(int value) {
 	return set_nz((value >> 1) | (old_carry << 7));
 }
 
+void NESCPU::set_controller_buttons(int buttons) {
+	controller_buttons = buttons & 0xFFFF;
+}
+
 void NESCPU::latch_controller() {
-	controller_shift_register = controller_buttons;
+	controller_shift_register = controller_buttons & 0xFF;
+	controller2_shift_register = (controller_buttons >> 8) & 0xFF;
 }
 
 int NESCPU::read_controller() {
@@ -439,6 +446,19 @@ int NESCPU::read_controller() {
 	}
 	return 0x40 | result;
 }
+
+int NESCPU::read_controller2() {
+	int result = 0;
+	if (controller_strobe) {
+		latch_controller();
+		result = (controller_buttons >> 8) & 1;
+	} else {
+		result = controller2_shift_register & 1;
+		controller2_shift_register = (controller2_shift_register >> 1) | 0x80;
+	}
+	return 0x40 | result;
+}
+
 
 void NESCPU::write_controller(int value) {
 	bool new_strobe = (value & 1) != 0;
@@ -1455,5 +1475,124 @@ bool NESCPU::load_quick_state() {
 	if (!rom_loaded || !quick_state.valid) return false;
 	restore_state(quick_state);
 	UtilityFunctions::print("Loaded quick state!");
+	return true;
+}
+
+bool NESCPU::save_state_slot(int slot) {
+	if (!rom_loaded || current_rom_path.is_empty()) {
+		return false;
+	}
+
+	SaveState s = capture_state();
+	String state_path = current_rom_path.get_basename() + vformat(".slot%d.state", slot);
+	Ref<FileAccess> f = FileAccess::open(state_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		UtilityFunctions::push_error("Failed to write save state: " + state_path);
+		return false;
+	}
+
+	// Header magic
+	f->store_32(0x53454E01); // "NES\x01"
+
+	// CPU
+	f->store_32(s.a); f->store_32(s.x); f->store_32(s.y);
+	f->store_32(s.pc); f->store_32(s.sp);
+	f->store_8(s.nmi_pending ? 1 : 0);
+	f->store_8(s.c_flag ? 1 : 0); f->store_8(s.z_flag ? 1 : 0);
+	f->store_8(s.i_flag ? 1 : 0); f->store_8(s.d_flag ? 1 : 0);
+	f->store_8(s.v_flag ? 1 : 0); f->store_8(s.n_flag ? 1 : 0);
+	f->store_32(s.cycles); f->store_32(s.dma_stall_cycles);
+	f->store_32(s.memory.size());
+	f->store_buffer(s.memory);
+
+	// PPU
+	f->store_32(s.ppu_control); f->store_32(s.ppu_mask);
+	f->store_32(s.ppu_status); f->store_32(s.ppu_oam_address);
+	f->store_32(s.ppu_vram_address); f->store_32(s.ppu_temporary_address);
+	f->store_32(s.ppu_fine_x); f->store_32(s.ppu_scroll_x);
+	f->store_32(s.ppu_scroll_y); f->store_32(s.ppu_read_buffer);
+	f->store_32(s.ppu_open_bus); f->store_32(s.ppu_dot);
+	f->store_32(s.ppu_scanline); f->store_32(s.ppu_frame);
+	f->store_8(s.ppu_write_toggle ? 1 : 0);
+
+	f->store_32(s.ppu_nametable_ram.size());
+	f->store_buffer(s.ppu_nametable_ram);
+	f->store_32(s.ppu_palette_ram.size());
+	f->store_buffer(s.ppu_palette_ram);
+	f->store_32(s.ppu_oam.size());
+	f->store_buffer(s.ppu_oam);
+
+	// Mapper
+	f->store_32(static_cast<uint32_t>(s.mapper_data.size()));
+	if (!s.mapper_data.empty()) {
+		PackedByteArray m_buf;
+		m_buf.resize(s.mapper_data.size());
+		for (size_t i = 0; i < s.mapper_data.size(); ++i) {
+			m_buf.set(i, s.mapper_data[i]);
+		}
+		f->store_buffer(m_buf);
+	}
+
+	f->close();
+	UtilityFunctions::print("Saved state slot ", slot, " to ", state_path.get_file());
+	return true;
+}
+
+bool NESCPU::load_state_slot(int slot) {
+	if (!rom_loaded || current_rom_path.is_empty()) {
+		return false;
+	}
+
+	String state_path = current_rom_path.get_basename() + vformat(".slot%d.state", slot);
+	if (!FileAccess::file_exists(state_path)) {
+		return false;
+	}
+
+	Ref<FileAccess> f = FileAccess::open(state_path, FileAccess::READ);
+	if (f.is_null() || f->get_32() != 0x53454E01) {
+		return false;
+	}
+
+	SaveState s;
+	s.valid = true;
+
+	// CPU
+	s.a = f->get_32(); s.x = f->get_32(); s.y = f->get_32();
+	s.pc = f->get_32(); s.sp = f->get_32();
+	s.nmi_pending = f->get_8() != 0;
+	s.c_flag = f->get_8() != 0; s.z_flag = f->get_8() != 0;
+	s.i_flag = f->get_8() != 0; s.d_flag = f->get_8() != 0;
+	s.v_flag = f->get_8() != 0; s.n_flag = f->get_8() != 0;
+	s.cycles = f->get_32(); s.dma_stall_cycles = f->get_32();
+	uint32_t mem_len = f->get_32();
+	s.memory = f->get_buffer(mem_len);
+
+	// PPU
+	s.ppu_control = f->get_32(); s.ppu_mask = f->get_32();
+	s.ppu_status = f->get_32(); s.ppu_oam_address = f->get_32();
+	s.ppu_vram_address = f->get_32(); s.ppu_temporary_address = f->get_32();
+	s.ppu_fine_x = f->get_32(); s.ppu_scroll_x = f->get_32();
+	s.ppu_scroll_y = f->get_32(); s.ppu_read_buffer = f->get_32();
+	s.ppu_open_bus = f->get_32(); s.ppu_dot = f->get_32();
+	s.ppu_scanline = f->get_32(); s.ppu_frame = f->get_32();
+	s.ppu_write_toggle = f->get_8() != 0;
+
+	s.ppu_nametable_ram = f->get_buffer(f->get_32());
+	s.ppu_palette_ram = f->get_buffer(f->get_32());
+	s.ppu_oam = f->get_buffer(f->get_32());
+
+	// Mapper
+	uint32_t map_len = f->get_32();
+	if (map_len > 0) {
+		PackedByteArray m_buf = f->get_buffer(map_len);
+		s.mapper_data.resize(m_buf.size());
+		for (int i = 0; i < m_buf.size(); ++i) {
+			s.mapper_data[i] = m_buf[i];
+		}
+	}
+
+	f->close();
+	restore_state(s);
+	UtilityFunctions::print("Loaded state slot ", slot, " from ", state_path.get_file());
 	return true;
 }

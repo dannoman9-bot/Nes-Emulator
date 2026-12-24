@@ -15,6 +15,8 @@ const DEFAULT_ACTIONS := {
 	"emu_save_state": ["Save State",    [KEY_F5],           [JOY_BUTTON_LEFT_SHOULDER]],
 	"emu_load_state": ["Load State",    [KEY_F8],           [JOY_BUTTON_RIGHT_SHOULDER]],
 	"emu_slowdown":   ["Hold Slowdown", [KEY_TAB],          [JOY_BUTTON_Y]],
+	"emu_save_slot_0":   ["Save Slot 0", [KEY_1]],
+	"emu_load_slot_0":   ["Load Slot 0", [KEY_2]]
 }
 
 const JOY_BUTTON_NAMES := {
